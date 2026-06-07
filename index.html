@@ -1,0 +1,998 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="数独">
+<meta name="theme-color" content="#f4f5f9">
+<title>数独</title>
+<!-- 字体改用系统自带（Georgia 衬线 + Menlo 等宽），离线也能正常显示 -->
+<style>
+  :root {
+    --bg: #f4f5f9;            /* 浅灰白背景 */
+    --surface: #ffffff;        /* 棋盘格白底 */
+    --surface-2: #ffffff;
+    --line: #d9dde8;           /* 细网格线（浅灰） */
+    --line-strong: #5b5f7a;    /* 3x3 粗分隔线（深蓝灰） */
+    --text: #3a3f55;           /* 主文字（深蓝灰，给定数字用） */
+    --text-dim: #9aa0b4;       /* 次要文字 */
+    --accent: #7b7fd6;         /* 蓝紫主色 */
+    --accent-soft: rgba(123, 127, 214, 0.12);
+    --given: #3a3f55;          /* 题目给定数字：深色 */
+    --user: #5b8def;           /* 玩家填入数字：蓝色 */
+    --error: #e3556a;
+    --error-soft: rgba(227, 85, 106, 0.14);
+    --hl: rgba(123, 127, 214, 0.06);
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+  html, body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: var(--bg);
+  }
+
+  /* 固定的背景层：铺满整个视口 */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background: var(--bg);
+    z-index: -1;
+  }
+
+  body {
+    color: var(--text);
+    font-family: -apple-system, 'SF Pro Display', 'PingFang SC', 'Helvetica Neue', sans-serif;
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 100dvh;
+    padding: var(--safe-top) 0 var(--safe-bottom);
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+
+  /* ── Header ── */
+  header {
+    padding: 16px 20px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 17px;
+    color: var(--text-dim);
+  }
+  .status-diff { font-weight: 600; color: var(--text); }
+  .status-mistakes b { color: #3bb56a; font-weight: 600; }
+  .status-mistakes b.bad { color: var(--error); }
+  .status-timer {
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    color: var(--text-dim);
+  }
+
+  /* ── Difficulty pills ── */
+  .diff-row {
+    display: flex;
+    gap: 8px;
+    padding: 2px 18px 14px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .diff-row::-webkit-scrollbar { display: none; }
+  .pill {
+    flex: 1 0 auto;
+    font-size: 13px;
+    font-weight: 500;
+    padding: 7px 14px;
+    border-radius: 100px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--text-dim);
+    transition: all .2s ease;
+  }
+  .pill.active {
+    color: #fff;
+    background: var(--accent);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+  .pill:active { transform: scale(0.94); }
+
+  /* ── Board ── */
+  .board-wrap {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 14px;
+    min-height: 0; /* 允许在 flex 容器中收缩 */
+  }
+  .board {
+    /* 初始约束（JS fitBoard 会用精确像素覆盖，此处保证 JS 运行前不溢出） */
+    width: auto;
+    height: 100%;
+    max-height: 100%;
+    max-width: 100%;
+    aspect-ratio: 1;
+    box-sizing: border-box;
+    display: grid;
+    grid-template-columns: repeat(9, 1fr);
+    background: var(--line);            /* 细网格线颜色透过 gap 显示 */
+    border: 2px solid var(--line-strong); /* 粗外框 */
+    overflow: hidden;
+    gap: 1px;
+  }
+  .cell {
+    background: var(--surface);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    font-size: clamp(18px, 5.6vw, 32px);
+    font-weight: 400;
+    color: var(--user);
+    transition: background .1s ease;
+  }
+  /* 3x3 粗分隔线 */
+  .cell:nth-child(9n+4), .cell:nth-child(9n+7) { box-shadow: inset 2px 0 0 var(--line-strong); }
+  .row3 { box-shadow: inset 0 2px 0 var(--line-strong); }
+  .cell.given { color: var(--given); font-weight: 500; }
+  .cell.sel { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); z-index: 2; }
+  .cell.peer { background: var(--hl); }
+  .cell.same { background: rgba(91,141,239,0.14); }
+  .cell.error { color: var(--error); background: var(--error-soft); }
+  .cell:active { background: var(--accent-soft); }
+
+  .notes {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    padding: 2px;
+  }
+  .note {
+    font-size: clamp(7px, 1.9vw, 11px);
+    font-weight: 400;
+    color: var(--text-dim);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+
+  /* ── Controls ── */
+  .controls {
+    padding: 4px 18px 6px;
+    display: flex;
+    justify-content: space-around;
+    gap: 8px;
+  }
+  .ctrl {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
+    background: transparent;
+    border: none;
+    color: var(--accent);
+    transition: transform .12s ease;
+    position: relative;
+  }
+  .ctrl:active { transform: scale(0.9); }
+  .ctrl .ic {
+    width: 48px; height: 48px;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--accent-soft);
+    border-radius: 14px;
+    transition: background .15s ease;
+  }
+  .ctrl.on .ic { background: var(--accent); }
+  .ctrl.on .ic svg { stroke: #fff; }
+  .ctrl svg { width: 24px; height: 24px; stroke: var(--accent); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .ctrl span { font-size: 12px; color: var(--text-dim); font-weight: 400; }
+  .ctrl .badge {
+    position: absolute; top: -2px; right: 50%; transform: translateX(26px);
+    font-size: 10px; background: var(--accent); color: #fff;
+    border-radius: 9px; min-width: 17px; text-align: center; padding: 1px 4px; font-weight: 600;
+  }
+
+  /* ── Number pad ── */
+  .pad {
+    padding: 8px 14px 16px;
+    display: grid;
+    grid-template-columns: repeat(9, 1fr);
+    gap: 2px;
+  }
+  .num {
+    aspect-ratio: 1 / 1.3;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: none;
+    font-size: clamp(24px, 7.5vw, 38px);
+    font-weight: 300;
+    color: var(--accent);
+    transition: transform .1s ease, color .15s ease;
+  }
+  .num:active { transform: scale(0.82); color: var(--text); }
+  .num.done { opacity: 0.2; pointer-events: none; }
+  /* 辅助提示：选中格唯一可填数高亮 */
+  .num.hintable {
+    color: #fff;
+    background: var(--accent);
+    border-radius: 14px;
+    box-shadow: 0 4px 14px -2px rgba(123,127,214,0.6);
+    animation: hintPulse 1.4s ease-in-out infinite;
+  }
+  .num.hintable .left { color: rgba(255,255,255,0.75); }
+  @keyframes hintPulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.08); }
+  }
+  .num .left {
+    font-size: 10px;
+    color: var(--text-dim);
+    margin-top: 0;
+    font-weight: 400;
+  }
+
+  /* ── Win overlay ── */
+  .overlay {
+    position: fixed; inset: 0;
+    background: rgba(58,63,85,0.4);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 50;
+    opacity: 0;
+    transition: opacity .4s ease;
+  }
+  .overlay.show { display: flex; opacity: 1; }
+  .card {
+    text-align: center;
+    background: #fff;
+    border-radius: 24px;
+    padding: 36px 40px;
+    box-shadow: 0 24px 60px -12px rgba(58,63,85,0.35);
+    transform: translateY(20px) scale(0.96);
+    transition: transform .5s cubic-bezier(.2,.9,.3,1.2);
+  }
+  .overlay.show .card { transform: none; }
+  .card .mark { font-size: 56px; margin-bottom: 6px; color: var(--accent); }
+  .card h2 { font-size: 30px; font-weight: 700; color: var(--text); }
+  .card .res { color: var(--text-dim); margin: 14px 0 26px; font-size: 14px; line-height: 1.7; }
+  .card .res b { color: var(--accent); font-weight: 600; }
+  .play-again {
+    font-size: 15px; font-weight: 600;
+    padding: 14px 38px; border-radius: 100px;
+    background: var(--accent); color: #fff; border: none;
+  }
+  .play-again:active { transform: scale(0.94); }
+</style>
+</head>
+<body>
+  <header>
+    <div class="status-diff" id="statusDiff">中等</div>
+    <div class="status-mistakes">错误：<b id="mistakes">0</b>/3</div>
+    <div class="status-timer" id="timer">0:00</div>
+  </header>
+
+  <div class="diff-row" id="diffRow">
+    <button class="pill" data-d="easy">简单</button>
+    <button class="pill active" data-d="medium">中等</button>
+    <button class="pill" data-d="hard">困难</button>
+    <button class="pill" data-d="expert">专家</button>
+  </div>
+
+  <div class="board-wrap">
+    <div class="board" id="board"></div>
+  </div>
+
+  <div class="controls">
+    <button class="ctrl" id="undoBtn">
+      <span class="ic"><svg viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M3 13a9 9 0 1 0 3-7"/></svg></span>
+      <span>撤销</span>
+    </button>
+    <button class="ctrl" id="eraseBtn">
+      <span class="ic"><svg viewBox="0 0 24 24"><path d="M20 20H7L3 16a2 2 0 0 1 0-3l9-9a2 2 0 0 1 3 0l6 6a2 2 0 0 1 0 3l-7 7"/></svg></span>
+      <span>擦除</span>
+    </button>
+    <button class="ctrl" id="noteBtn">
+      <span class="ic"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
+      <span>笔记</span>
+    </button>
+    <button class="ctrl" id="hintBtn">
+      <span class="ic"><svg viewBox="0 0 24 24"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2Z"/></svg></span>
+      <span>提示</span>
+      <span class="badge" id="hintBadge">3</span>
+    </button>
+  </div>
+
+  <div class="pad" id="pad"></div>
+
+  <div class="overlay" id="overlay">
+    <div class="card">
+      <div class="mark">✦</div>
+      <h2>完成了</h2>
+      <div class="res">用时 <b id="winTime">0:00</b> · 难度 <b id="winDiff">中等</b><br>错误 <b id="winMistakes">0</b> 次 · 提示 <b id="winHints">0</b> 次</div>
+      <button class="play-again" id="playAgain">再来一局</button>
+    </div>
+  </div>
+
+<script>
+(function(){
+  const board = document.getElementById('board');
+  const pad = document.getElementById('pad');
+  let cells = [];
+  let solution = [], puzzle = [], state = [];
+  let notes = []; // array of Sets
+  let given = [];
+  let selected = -1;
+  let noteMode = false;
+  let mistakes = 0, hints = 3, hintsUsed = 0;
+  let history = [];
+  let timer = 0, timerInt = null, running = false;
+  let difficulty = 'medium';
+  const CLUES = { easy: 44, medium: 36, hard: 30, expert: 25 };
+  const DIFF_NAME = { easy:'简单', medium:'中等', hard:'困难', expert:'专家' };
+
+  function haptic(ms){ if(navigator.vibrate) navigator.vibrate(ms); }
+
+  // ── Sudoku generator ──
+  function makeSolved(){
+    const g = Array.from({length:9},()=>Array(9).fill(0));
+    function ok(r,c,n){
+      for(let i=0;i<9;i++) if(g[r][i]===n||g[i][c]===n) return false;
+      const br=Math.floor(r/3)*3, bc=Math.floor(c/3)*3;
+      for(let i=0;i<3;i++)for(let j=0;j<3;j++) if(g[br+i][bc+j]===n) return false;
+      return true;
+    }
+    function fill(p){
+      if(p===81) return true;
+      const r=Math.floor(p/9), c=p%9;
+      const nums=[1,2,3,4,5,6,7,8,9].sort(()=>Math.random()-0.5);
+      for(const n of nums){ if(ok(r,c,n)){ g[r][c]=n; if(fill(p+1)) return true; g[r][c]=0; } }
+      return false;
+    }
+    fill(0);
+    return g.flat();
+  }
+
+  function countSolutions(arr, limit){
+    const g = arr.slice();
+    let count=0;
+    function ok(r,c,n){
+      for(let i=0;i<9;i++){ if(g[r*9+i]===n) return false; if(g[i*9+c]===n) return false; }
+      const br=Math.floor(r/3)*3, bc=Math.floor(c/3)*3;
+      for(let i=0;i<3;i++)for(let j=0;j<3;j++) if(g[(br+i)*9+bc+j]===n) return false;
+      return true;
+    }
+    function solve(){
+      let idx=-1;
+      for(let i=0;i<81;i++){ if(g[i]===0){ idx=i; break; } }
+      if(idx===-1){ count++; return; }
+      const r=Math.floor(idx/9), c=idx%9;
+      for(let n=1;n<=9;n++){
+        if(ok(r,c,n)){ g[idx]=n; solve(); g[idx]=0; if(count>=limit) return; }
+      }
+    }
+    solve();
+    return count;
+  }
+
+  // ── Logical solver: rates difficulty by techniques required ──
+  // Difficulty score = the highest-level technique needed to make progress.
+  // 1 naked/hidden single · 2 locked candidates (pointing/claiming)
+  // 3 naked/hidden pairs · 4 X-Wing · 5 nothing logical → needs guessing
+  const PEERS = (function(){
+    const p=[];
+    for(let i=0;i<81;i++){
+      const r=Math.floor(i/9), c=i%9, br=Math.floor(r/3)*3, bc=Math.floor(c/3)*3;
+      const s=new Set();
+      for(let k=0;k<9;k++){ s.add(r*9+k); s.add(k*9+c); }
+      for(let a=0;a<3;a++)for(let b=0;b<3;b++) s.add((br+a)*9+bc+b);
+      s.delete(i); p.push([...s]);
+    }
+    return p;
+  })();
+  // unit lists: 9 rows, 9 cols, 9 boxes (each = 9 cell indices)
+  const UNITS = (function(){
+    const u=[];
+    for(let r=0;r<9;r++) u.push(Array.from({length:9},(_,c)=>r*9+c));
+    for(let c=0;c<9;c++) u.push(Array.from({length:9},(_,r)=>r*9+c));
+    for(let br=0;br<3;br++)for(let bc=0;bc<3;bc++){
+      const cells=[]; for(let a=0;a<3;a++)for(let b=0;b<3;b++) cells.push((br*3+a)*9+(bc*3+b));
+      u.push(cells);
+    }
+    return u;
+  })();
+
+  // Returns the max technique level needed to fully solve, or 99 if it can't
+  // be solved by these techniques (i.e. would require guessing).
+  function rateByLogic(puz){
+    // candidate sets per cell
+    const cand = puz.map(v=> v===0 ? new Set([1,2,3,4,5,6,7,8,9]) : null);
+    const grid = puz.slice();
+    // init candidates by elimination
+    for(let i=0;i<81;i++){
+      if(grid[i]!==0) continue;
+      for(const p of PEERS[i]) cand[i].delete(grid[p]);
+    }
+    let maxLevel=0;
+
+    function place(i,n){
+      grid[i]=n; cand[i]=null;
+      for(const p of PEERS[i]) if(cand[p]) cand[p].delete(n);
+    }
+
+    while(true){
+      if(grid.every(v=>v!==0)) return maxLevel; // solved
+      let progress=false;
+
+      // L1a: naked single
+      for(let i=0;i<81;i++){
+        if(grid[i]===0 && cand[i].size===1){
+          place(i,[...cand[i]][0]); maxLevel=Math.max(maxLevel,1); progress=true;
+        }
+      }
+      if(progress) continue;
+
+      // L1b: hidden single (a number with only one home in a unit)
+      for(const unit of UNITS){
+        for(let n=1;n<=9;n++){
+          if(unit.some(i=>grid[i]===n)) continue;
+          const spots=unit.filter(i=>grid[i]===0 && cand[i].has(n));
+          if(spots.length===1){ place(spots[0],n); maxLevel=Math.max(maxLevel,1); progress=true; }
+        }
+      }
+      if(progress) continue;
+
+      // L2: locked candidates (pointing / claiming)
+      for(let b=18;b<27;b++){
+        const box=UNITS[b];
+        for(let n=1;n<=9;n++){
+          if(box.some(i=>grid[i]===n)) continue;
+          const spots=box.filter(i=>grid[i]===0 && cand[i].has(n));
+          if(spots.length<2) continue;
+          const rows=new Set(spots.map(i=>Math.floor(i/9)));
+          const cols=new Set(spots.map(i=>i%9));
+          if(rows.size===1){
+            const r=[...rows][0];
+            for(let c=0;c<9;c++){ const i=r*9+c; if(!box.includes(i)&&grid[i]===0&&cand[i].has(n)){ cand[i].delete(n); maxLevel=Math.max(maxLevel,2); progress=true; } }
+          }
+          if(cols.size===1){
+            const c=[...cols][0];
+            for(let r=0;r<9;r++){ const i=r*9+c; if(!box.includes(i)&&grid[i]===0&&cand[i].has(n)){ cand[i].delete(n); maxLevel=Math.max(maxLevel,2); progress=true; } }
+          }
+        }
+      }
+      // claiming: row/col confined to one box
+      for(let u=0;u<18;u++){
+        const unit=UNITS[u];
+        for(let n=1;n<=9;n++){
+          if(unit.some(i=>grid[i]===n)) continue;
+          const spots=unit.filter(i=>grid[i]===0 && cand[i].has(n));
+          if(spots.length<2) continue;
+          const boxes=new Set(spots.map(i=>{const r=Math.floor(i/9),c=i%9;return Math.floor(r/3)*3+Math.floor(c/3);}));
+          if(boxes.size===1){
+            const box=UNITS[18+[...boxes][0]];
+            for(const i of box){ if(!unit.includes(i)&&grid[i]===0&&cand[i].has(n)){ cand[i].delete(n); maxLevel=Math.max(maxLevel,2); progress=true; } }
+          }
+        }
+      }
+      if(progress) continue;
+
+      // L3: naked pairs
+      for(const unit of UNITS){
+        const empties=unit.filter(i=>grid[i]===0);
+        for(let a=0;a<empties.length;a++)for(let b2=a+1;b2<empties.length;b2++){
+          const i1=empties[a], i2=empties[b2];
+          if(cand[i1].size===2 && cand[i2].size===2 &&
+             [...cand[i1]].every(x=>cand[i2].has(x))){
+            const pair=cand[i1];
+            for(const k of empties){ if(k!==i1&&k!==i2){ for(const n of pair){ if(cand[k].has(n)){ cand[k].delete(n); maxLevel=Math.max(maxLevel,3); progress=true; } } } }
+          }
+        }
+      }
+      if(progress) continue;
+
+      // L3b: hidden pairs (two numbers confined to the same two cells in a unit)
+      for(const unit of UNITS){
+        const empties=unit.filter(i=>grid[i]===0);
+        // map each candidate number -> cells in this unit that can hold it
+        const homes={};
+        for(let n=1;n<=9;n++){
+          const h=empties.filter(i=>cand[i].has(n));
+          if(h.length===2) homes[n]=h;
+        }
+        const nums=Object.keys(homes).map(Number);
+        for(let a=0;a<nums.length;a++)for(let b2=a+1;b2<nums.length;b2++){
+          const n1=nums[a], n2=nums[b2];
+          if(homes[n1][0]===homes[n2][0] && homes[n1][1]===homes[n2][1]){
+            // these two cells form a hidden pair → strip all other candidates
+            for(const cell of homes[n1]){
+              for(const x of [...cand[cell]]){
+                if(x!==n1 && x!==n2){ cand[cell].delete(x); maxLevel=Math.max(maxLevel,3); progress=true; }
+              }
+            }
+          }
+        }
+      }
+      if(progress) continue;
+
+      // L3c: naked triples (three cells in a unit sharing a pool of 3 candidates)
+      for(const unit of UNITS){
+        const empties=unit.filter(i=>grid[i]===0 && cand[i].size<=3 && cand[i].size>=2);
+        for(let a=0;a<empties.length;a++)for(let b2=a+1;b2<empties.length;b2++)for(let c3=b2+1;c3<empties.length;c3++){
+          const cells=[empties[a],empties[b2],empties[c3]];
+          const union=new Set();
+          cells.forEach(i=>cand[i].forEach(n=>union.add(n)));
+          if(union.size===3){
+            for(const k of empties){
+              if(cells.includes(k)) continue;
+              for(const n of union){ if(cand[k].has(n)){ cand[k].delete(n); maxLevel=Math.max(maxLevel,3); progress=true; } }
+            }
+          }
+        }
+      }
+      if(progress) continue;
+
+      // L4: X-Wing (rows and columns)
+      for(let n=1;n<=9;n++){
+        for(let dir=0;dir<2;dir++){
+          // for each line (row if dir=0, col if dir=1), record perpendicular
+          // positions where n is a candidate
+          const lineSpots=[];
+          for(let L=0;L<9;L++){
+            const perp=[];
+            for(let k=0;k<9;k++){
+              const i = dir===0 ? L*9+k : k*9+L;
+              if(grid[i]===0 && cand[i].has(n)) perp.push(k);
+            }
+            lineSpots.push(perp);
+          }
+          for(let a=0;a<9;a++)for(let b2=a+1;b2<9;b2++){
+            if(lineSpots[a].length===2 && lineSpots[b2].length===2 &&
+               lineSpots[a][0]===lineSpots[b2][0] && lineSpots[a][1]===lineSpots[b2][1]){
+              const [p1,p2]=lineSpots[a];
+              // eliminate n from the two perpendicular lines, except lines a,b2
+              for(const pp of [p1,p2]){
+                for(let L=0;L<9;L++){
+                  if(L===a||L===b2) continue;
+                  const i = dir===0 ? L*9+pp : pp*9+L;
+                  if(grid[i]===0 && cand[i].has(n)){ cand[i].delete(n); maxLevel=Math.max(maxLevel,4); progress=true; }
+                }
+              }
+            }
+          }
+        }
+      }
+      if(progress) continue;
+
+      // No logical technique worked → needs guessing
+      return 99;
+    }
+  }
+
+  // map a numeric level to a difficulty bucket.
+  // Tuned to the real distribution of techniques puzzles actually require:
+  //   easy   = solvable with singles only
+  //   medium = needs locked candidates (pointing/claiming)
+  //   hard   = needs naked/hidden pairs or naked triples
+  //   expert = needs X-Wing, or no implemented technique cracks it (deep logic/guessing)
+  function levelToBucket(level){
+    if(level<=1) return 'easy';
+    if(level<=2) return 'medium';
+    if(level<=3) return 'hard';
+    return 'expert'; // 4 (X-Wing) or 99
+  }
+
+  function digUnique(sol, clueFloor, abortAt){
+    // strip cells (keeping a unique solution) down to clueFloor; returns puzzle.
+    // abortAt: optional timestamp; if exceeded mid-dig, stop early (still valid).
+    const puz=sol.slice();
+    const order=Array.from({length:81},(_,i)=>i).sort(()=>Math.random()-0.5);
+    let clues=81;
+    for(const idx of order){
+      if(clues<=clueFloor) break;
+      if(abortAt && Date.now()>abortAt) break;
+      const backup=puz[idx];
+      puz[idx]=0;
+      if(countSolutions(puz,2)!==1) puz[idx]=backup; else clues--;
+    }
+    return puz;
+  }
+
+  function generateRated(targetDiff){
+    const want = { easy:1, medium:2, hard:3, expert:4 }[targetDiff];
+    const clueFloor = { easy:38, medium:30, hard:26, expert:24 }[targetDiff];
+    // Generous budget: this runs in the background filling the bank, off the
+    // gameplay critical path. Hard is the narrowest band, so give it longer.
+    const budget = { easy:2500, medium:2500, hard:4000, expert:2500 }[targetDiff];
+    const deadline = Date.now() + budget;
+    let best=null, bestGap=Infinity;
+
+    while(Date.now() < deadline){
+      const sol=makeSolved();
+      // cap each individual dig at 600ms to avoid countSolutions' rare long tail
+      const puz=digUnique(sol, clueFloor, Math.min(deadline, Date.now()+600));
+      const level=rateByLogic(puz);
+      const bucket=levelToBucket(level);
+
+      if(bucket===targetDiff) return { sol, puz };
+
+      // Fallback scoring: prefer a puzzle whose level is at-or-above the
+      // target over one below it. A too-easy puzzle mislabeled "hard" is the
+      // most jarring outcome, so penalize being under the target more heavily.
+      const under = level < want;
+      const gap = Math.abs(level - want) + (under ? 2 : 0);
+      if(gap<bestGap){ bestGap=gap; best={sol,puz}; }
+
+      if(targetDiff!=='expert' && level>want){
+        const empties=[];
+        for(let i=0;i<81;i++) if(puz[i]===0) empties.push(i);
+        empties.sort(()=>Math.random()-0.5);
+        for(const cell of empties){
+          if(Date.now() >= deadline) break;
+          puz[cell]=sol[cell];
+          const lv=rateByLogic(puz);
+          if(levelToBucket(lv)===targetDiff) return { sol, puz };
+          if(lv<want) break;
+        }
+      }
+    }
+    return best;
+  }
+
+  function generate(clues){
+    // kept for compatibility; routes through rated generator
+    return generateRated(difficulty);
+  }
+
+  // ── Build board DOM ──
+  function buildBoard(){
+    board.innerHTML='';
+    cells=[];
+    for(let i=0;i<81;i++){
+      const d=document.createElement('div');
+      d.className='cell';
+      const r=Math.floor(i/9);
+      if(r===3||r===6) d.classList.add('row3');
+      d.dataset.i=i;
+      d.addEventListener('click',()=>select(i));
+      board.appendChild(d);
+      cells.push(d);
+    }
+  }
+
+  function buildPad(){
+    pad.innerHTML='';
+    for(let n=1;n<=9;n++){
+      const b=document.createElement('button');
+      b.className='num';
+      b.innerHTML=`${n}<span class="left" data-n="${n}"></span>`;
+      b.addEventListener('click',()=>enter(n));
+      pad.appendChild(b);
+    }
+  }
+
+  // ── Puzzle bank: keep a few ready-made puzzles per difficulty so "new game"
+  // is instant, refilling in the background during idle time. ──
+  const bank = { easy:[], medium:[], hard:[], expert:[] };
+  const BANK_TARGET = 2;
+  let refilling=false;
+
+  function refillBank(){
+    if(refilling) return;
+    refilling=true;
+    function step(){
+      // find a difficulty that needs puzzles
+      let need=null;
+      for(const d of ['easy','medium','hard','expert']){
+        if(bank[d].length < BANK_TARGET){ need=d; break; }
+      }
+      if(!need){ refilling=false; return; }
+      const p=generateRated(need); // time-bounded internally (<~0.9s)
+      if(p) bank[need].push(p);
+      setTimeout(step, 0); // yield to keep UI responsive
+    }
+    setTimeout(step, 0);
+  }
+
+  function takePuzzle(d){
+    if(bank[d].length>0){ const p=bank[d].shift(); refillBank(); return p; }
+    // bank empty (first ever game or just drained) → generate on the spot
+    const p=generateRated(d);
+    refillBank();
+    return p;
+  }
+
+  function newGame(){
+    document.getElementById('timer').textContent='···';
+    running=false;
+    clearInterval(timerInt);
+    setTimeout(()=>{
+      const {sol,puz}=takePuzzle(difficulty);
+      solution=sol; puzzle=puz; state=puz.slice();
+      given=puz.map(v=>v!==0);
+      notes=Array.from({length:81},()=>new Set());
+      selected=-1; mistakes=0; hints=3; hintsUsed=0; history=[];
+      timer=0; running=true;
+      document.getElementById('mistakes').textContent='0';
+      document.getElementById('mistakes').classList.remove('bad');
+      document.getElementById('hintBadge').textContent='3';
+      document.getElementById('overlay').classList.remove('show');
+      timerInt=setInterval(tick,1000);
+      updateTimer();
+      render();
+    }, 30);
+  }
+
+  function tick(){ if(running){ timer++; updateTimer(); } }
+  function updateTimer(){
+    const m=Math.floor(timer/60), s=timer%60;
+    document.getElementById('timer').textContent=`${m}:${String(s).padStart(2,'0')}`;
+  }
+
+  function select(i){
+    selected=i;
+    render();
+    haptic(8);
+  }
+
+  function enter(n){
+    if(selected<0||given[selected]) return;
+    if(noteMode){
+      if(state[selected]!==0) return;
+      const s=notes[selected];
+      history.push({i:selected, prevVal:state[selected], prevNotes:new Set(s)});
+      if(s.has(n)) s.delete(n); else s.add(n);
+      haptic(8);
+      render();
+      return;
+    }
+    history.push({i:selected, prevVal:state[selected], prevNotes:new Set(notes[selected])});
+    if(state[selected]===n){ state[selected]=0; }
+    else {
+      state[selected]=n;
+      notes[selected].clear();
+      // clear this number from peers' notes
+      clearPeerNotes(selected, n);
+      if(n!==solution[selected]){
+        mistakes++;
+        const mEl=document.getElementById('mistakes');
+        mEl.textContent=mistakes;
+        mEl.classList.add('bad');
+        haptic([30,40,30]);
+        if(mistakes>=3){ render(); gameOver(false); return; }
+      } else {
+        haptic(12);
+      }
+    }
+    render();
+    checkWin();
+  }
+
+  function clearPeerNotes(idx,n){
+    const r=Math.floor(idx/9), c=idx%9;
+    const br=Math.floor(r/3)*3, bc=Math.floor(c/3)*3;
+    for(let i=0;i<9;i++){ notes[r*9+i].delete(n); notes[i*9+c].delete(n); }
+    for(let i=0;i<3;i++)for(let j=0;j<3;j++) notes[(br+i)*9+bc+j].delete(n);
+  }
+
+  function erase(){
+    if(selected<0||given[selected]) return;
+    history.push({i:selected, prevVal:state[selected], prevNotes:new Set(notes[selected])});
+    state[selected]=0;
+    notes[selected].clear();
+    render();
+  }
+
+  function undo(){
+    const h=history.pop();
+    if(!h) return;
+    state[h.i]=h.prevVal;
+    notes[h.i]=h.prevNotes;
+    selected=h.i;
+    render();
+  }
+
+  function hint(){
+    if(hints<=0||selected<0||given[selected]||state[selected]===solution[selected]) {
+      // if no valid selection, pick first empty
+      if(hints<=0) return;
+      if(selected<0||state[selected]===solution[selected]){
+        const e=state.findIndex((v,i)=>v!==solution[i]);
+        if(e<0) return;
+        selected=e;
+      }
+    }
+    if(hints<=0) return;
+    history.push({i:selected, prevVal:state[selected], prevNotes:new Set(notes[selected])});
+    state[selected]=solution[selected];
+    notes[selected].clear();
+    clearPeerNotes(selected, solution[selected]);
+    hints--; hintsUsed++;
+    document.getElementById('hintBadge').textContent=hints;
+    haptic(20);
+    render();
+    checkWin();
+  }
+
+  function render(){
+    const selVal = selected>=0 ? state[selected] : 0;
+    const selR = selected>=0 ? Math.floor(selected/9) : -1;
+    const selC = selected>=0 ? selected%9 : -1;
+    const selB = selected>=0 ? Math.floor(selR/3)*3+Math.floor(selC/3) : -1;
+
+    for(let i=0;i<81;i++){
+      const c=cells[i];
+      const r=Math.floor(i/9), col=i%9;
+      const b=Math.floor(r/3)*3+Math.floor(col/3);
+      c.className='cell';
+      if(r===3||r===6) c.classList.add('row3');
+      if(given[i]) c.classList.add('given');
+
+      // peer highlight
+      if(selected>=0 && i!==selected && (r===selR||col===selC||b===selB)) c.classList.add('peer');
+      // same number
+      if(selVal!==0 && state[i]===selVal) c.classList.add('same');
+      // selected
+      if(i===selected) c.classList.add('sel');
+      // error: conflicts with solution
+      if(state[i]!==0 && !given[i] && state[i]!==solution[i]) c.classList.add('error');
+
+      if(state[i]!==0){
+        c.textContent=state[i];
+      } else if(notes[i].size>0){
+        c.textContent='';
+        const nd=document.createElement('div');
+        nd.className='notes';
+        for(let n=1;n<=9;n++){
+          const sp=document.createElement('div');
+          sp.className='note';
+          sp.textContent=notes[i].has(n)?n:'';
+          nd.appendChild(sp);
+        }
+        c.appendChild(nd);
+      } else {
+        c.textContent='';
+      }
+    }
+    // pad counts
+    const counts={};
+    for(let n=1;n<=9;n++) counts[n]=0;
+    for(let i=0;i<81;i++) if(state[i]!==0) counts[state[i]]++;
+    const sole=soleCandidate(selected); // 选中格的唯一可填数（0=无）
+    document.querySelectorAll('.num').forEach((btn,idx)=>{
+      const n=idx+1;
+      const left=9-counts[n];
+      btn.querySelector('.left').textContent = left<=0?'':left;
+      btn.classList.toggle('done', left<=0);
+      btn.classList.toggle('hintable', n===sole);
+    });
+  }
+
+  // 辅助提示：若选中的空格根据同行/列/宫的已填数字推断只剩一个候选数，
+  // 返回那个数；否则返回 0。这覆盖了「宫/行/列只剩一个空格」的所有情况。
+  function soleCandidate(idx){
+    if(idx<0 || state[idx]!==0) return 0;
+    const used=new Set();
+    for(const p of PEERS[idx]) if(state[p]!==0) used.add(state[p]);
+    let only=0, cnt=0;
+    for(let n=1;n<=9;n++){ if(!used.has(n)){ only=n; cnt++; } }
+    return cnt===1 ? only : 0;
+  }
+
+  function checkWin(){
+    for(let i=0;i<81;i++){ if(state[i]!==solution[i]) return; }
+    gameOver(true);
+  }
+
+  function gameOver(won){
+    running=false;
+    clearInterval(timerInt);
+    haptic([20,60,20,60,40]);
+    const ov=document.getElementById('overlay');
+    document.querySelector('.card h2').textContent = won ? '完成了' : '游戏结束';
+    document.querySelector('.card .mark').textContent = won ? '✦' : '✕';
+    const m=Math.floor(timer/60), s=timer%60;
+    document.getElementById('winTime').textContent=`${m}:${String(s).padStart(2,'0')}`;
+    document.getElementById('winDiff').textContent=DIFF_NAME[difficulty];
+    document.getElementById('winMistakes').textContent=mistakes;
+    document.getElementById('winHints').textContent=hintsUsed;
+    setTimeout(()=>ov.classList.add('show'), 300);
+  }
+
+  // ── Controls wiring ──
+  document.getElementById('undoBtn').addEventListener('click',undo);
+  document.getElementById('eraseBtn').addEventListener('click',erase);
+  document.getElementById('hintBtn').addEventListener('click',hint);
+  const noteBtn=document.getElementById('noteBtn');
+  noteBtn.addEventListener('click',()=>{
+    noteMode=!noteMode;
+    noteBtn.classList.toggle('on',noteMode);
+    haptic(8);
+  });
+  document.getElementById('playAgain').addEventListener('click',newGame);
+  document.getElementById('diffRow').addEventListener('click',(e)=>{
+    const p=e.target.closest('.pill');
+    if(!p) return;
+    document.querySelectorAll('.pill').forEach(x=>x.classList.remove('active'));
+    p.classList.add('active');
+    difficulty=p.dataset.d;
+    document.getElementById('statusDiff').textContent=DIFF_NAME[difficulty];
+    newGame();
+  });
+
+  // keyboard support (desktop testing)
+  document.addEventListener('keydown',(e)=>{
+    if(e.key>='1'&&e.key<='9') enter(parseInt(e.key));
+    else if(e.key==='Backspace'||e.key==='Delete') erase();
+    else if(e.key==='ArrowRight'&&selected>=0&&selected%9<8) select(selected+1);
+    else if(e.key==='ArrowLeft'&&selected>0&&selected%9>0) select(selected-1);
+    else if(e.key==='ArrowDown'&&selected>=0&&selected<72) select(selected+9);
+    else if(e.key==='ArrowUp'&&selected>=9) select(selected-9);
+  });
+
+  // 兜底：根据棋盘容器的实际可用空间，把棋盘锁成最大正方形。
+  // 这样即使在带工具栏的内置浏览器里（可用高度小于屏幕高），也能正确适配。
+  function fitBoard(){
+    const wrap=document.querySelector('.board-wrap');
+    const b=document.getElementById('board');
+    if(!wrap||!b) return;
+    const cs=getComputedStyle(wrap);
+    const padX=parseFloat(cs.paddingLeft)+parseFloat(cs.paddingRight);
+    const padY=parseFloat(cs.paddingTop)+parseFloat(cs.paddingBottom);
+
+    // 宽度方向：以容器实际内宽为准
+    const availW=wrap.clientWidth - padX;
+
+    // 高度方向：不信任 wrap.clientHeight（内置浏览器里可能偏大导致溢出），
+    // 改用「实测可视高度 - 棋盘容器距顶部的实际位置 - 底部区块高度」来算，
+    // 这样无论顶部被工具栏占多少，都能精确得到棋盘真正可用的高度。
+    const vh=window.innerHeight;
+    const wrapTop=wrap.getBoundingClientRect().top;
+    const controls=document.querySelector('.controls');
+    const pad=document.querySelector('.pad');
+    const bottomH=(controls?controls.offsetHeight:0)+(pad?pad.offsetHeight:0);
+    const safeBottom=parseFloat(getComputedStyle(document.body).paddingBottom)||0;
+    // 棋盘可用高度 = 可视高 - 棋盘顶部位置 - 底部控制区/键盘 - 容器上下内边距 - 安全余量
+    const availH=vh - wrapTop - bottomH - padY - safeBottom - 8;
+
+    const size=Math.max(0, Math.floor(Math.min(availW, availH)));
+    b.style.width=size+'px';
+    b.style.height=size+'px';
+  }
+  window.addEventListener('resize', fitBoard);
+  window.addEventListener('orientationchange', ()=>setTimeout(fitBoard,200));
+
+  buildBoard();
+  buildPad();
+  newGame();
+  refillBank(); // warm the bank in the background
+  requestAnimationFrame(fitBoard);
+  // 内置浏览器工具栏/字体可能在加载后才稳定，多测几次确保尺寸正确
+  setTimeout(fitBoard, 100);
+  setTimeout(fitBoard, 400);
+  setTimeout(fitBoard, 900);
+  window.addEventListener('load', ()=>setTimeout(fitBoard,50));
+})();
+</script>
+</body>
+</html>
